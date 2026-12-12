@@ -122,6 +122,12 @@ mod imp {
         }
     }
 
+    /// A connection's coroutine was abandoned (a stack overflow), so its `ConnTiming` was never
+    /// dropped: give its `open_connections` back.
+    pub(crate) fn connection_abandoned() {
+        OPEN.sub(1);
+    }
+
     #[cfg(target_os = "linux")]
     mod backlog {
         use std::sync::atomic::{AtomicI32, Ordering};
@@ -207,6 +213,8 @@ mod imp {
 
     #[inline(always)]
     pub(crate) fn listening(_listener: &may::net::TcpListener) {}
+    #[inline(always)]
+    pub(crate) fn connection_abandoned() {}
 }
 
-pub(crate) use imp::{listening, ConnTiming};
+pub(crate) use imp::{connection_abandoned, listening, ConnTiming};

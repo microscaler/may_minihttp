@@ -42,6 +42,21 @@ macro_rules! t_c {
     };
 }
 
+/// The stream's socket as a number (the descriptor on Unix, the `SOCKET` on Windows): what
+/// [`conn_watch`](crate::conn_watch) needs to close it if the connection's coroutine is lost.
+fn socket_of(stream: &TcpStream) -> usize {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        stream.as_raw_fd() as usize
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        stream.as_raw_socket() as usize
+    }
+}
+
 /// the http service trait
 /// user code should supply a type that impl the `call` method for the http server
 ///
@@ -82,7 +97,7 @@ pub trait HttpServiceFactory: Send + Sized + 'static {
                     // the `unwrap` below turned into the end of the accept loop.
                     let worker = id % may::config().get_workers().max(1);
                     let builder = may::coroutine::Builder::new().id(worker);
-                    go!(builder, move || if let Err(e) =
+                    let connection = go!(builder, move || if let Err(e) =
                         each_connection_loop(&mut stream, service, accepted)
                     {
                         // Only log actual errors, not normal client disconnects
@@ -92,6 +107,7 @@ pub trait HttpServiceFactory: Send + Sized + 'static {
                         stream.shutdown(std::net::Shutdown::Both).ok();
                     })
                     .unwrap();
+                    crate::conn_watch::watch(connection, id);
                 }
             }
         )
@@ -472,16 +488,17 @@ impl<T: HttpService + Clone + Send + Sync + 'static> HttpServer<T> {
                     // chunk) for the client's delayed ACK. Not fatal if it cannot be set.
                     let _ = stream.set_nodelay(true);
                     let service = service.clone();
-                    go!(
-                        move || if let Err(e) = each_connection_loop(&mut stream, service, accepted)
-                        {
-                            // Only log actual errors, not normal client disconnects
-                            if !is_client_disconnect(&e) {
-                                error!("service err = {e:?}");
-                            }
-                            stream.shutdown(std::net::Shutdown::Both).ok();
+                    let socket = socket_of(&stream);
+                    let connection = go!(move || if let Err(e) =
+                        each_connection_loop(&mut stream, service, accepted)
+                    {
+                        // Only log actual errors, not normal client disconnects
+                        if !is_client_disconnect(&e) {
+                            error!("service err = {e:?}");
                         }
-                    );
+                        stream.shutdown(std::net::Shutdown::Both).ok();
+                    });
+                    crate::conn_watch::watch(connection, socket);
                 }
             }
         )
@@ -505,7 +522,8 @@ impl<T: HttpService + Clone + Send + Sync + 'static, const N: usize> HttpServerW
                     // chunk) for the client's delayed ACK. Not fatal if it cannot be set.
                     let _ = stream.set_nodelay(true);
                     let service = service.clone();
-                    go!(move || if let Err(e) =
+                    let socket = socket_of(&stream);
+                    let connection = go!(move || if let Err(e) =
                         each_connection_loop_with_headers::<T, N>(&mut stream, service, accepted)
                     {
                         // Only log actual errors, not normal client disconnects
@@ -514,6 +532,7 @@ impl<T: HttpService + Clone + Send + Sync + 'static, const N: usize> HttpServerW
                         }
                         stream.shutdown(std::net::Shutdown::Both).ok();
                     });
+                    crate::conn_watch::watch(connection, socket);
                 }
             }
         )
