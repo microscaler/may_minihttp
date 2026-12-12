@@ -77,7 +77,11 @@ pub trait HttpServiceFactory: Send + Sized + 'static {
                     // chunk) for the client's delayed ACK. Not fatal if it cannot be set.
                     let _ = stream.set_nodelay(true);
                     let service = self.new_service(id);
-                    let builder = may::coroutine::Builder::new().id(id);
+                    // `Builder::id` picks the worker thread. `may` up to 0.3.51 took any number modulo
+                    // the worker count; from 0.3.52 a number that is not a worker is an error, which
+                    // the `unwrap` below turned into the end of the accept loop.
+                    let worker = id % may::config().get_workers().max(1);
+                    let builder = may::coroutine::Builder::new().id(worker);
                     go!(builder, move || if let Err(e) =
                         each_connection_loop(&mut stream, service, accepted)
                     {
